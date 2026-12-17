@@ -119,6 +119,15 @@ def quick_result(average, final_weight, target):
     return calculate(rows, target)
 
 
+def points_result(points, final_weight, target):
+    weight = dec(final_weight, 'Final weight', 100)
+    completed = Decimal(100) - weight
+    points = dec(points, 'Course points already earned', completed)
+    rows = [] if completed == 0 else [dict(zip(FIELDS,
+        ['Coursework', 'Completed coursework', str(completed), str(points), str(completed), '']))]
+    return calculate(rows, target)
+
+
 def show_result(st, result):
     needed = result['needed']
     if needed is None:
@@ -151,17 +160,31 @@ def show_result(st, result):
 def quick_screen(st):
     st.title('What do you need on your final?')
     st.write('Three numbers. One clear answer.')
+    basis = st.radio('Which number do you have?',
+        ['Course points already earned', 'Average on completed work'], key='quick_basis')
+    use_points = basis == 'Course points already earned'
+    if use_points:
+        st.caption('Enter points already earned toward the full course total of 100. Example: 70 points earned + 5 more points = 75 overall.')
+    else:
+        st.caption('Enter your average on completed coursework. Example: a 70% average on coursework worth 75% earns 52.5 course points.')
     with st.container(border=True):
         a, b, c = st.columns(3)
-        avg = a.number_input('Current average (%)', 0.0, 100.0, value=None,
-            placeholder='Example: 75', key='quick_average', help='Your weighted average before the final. All other coursework must be complete.')
+        avg = a.number_input('Points earned (out of 100 course points)' if use_points else 'Average on completed work (%)',
+            0.0, 100.0, value=None, placeholder='Example: 70',
+            key='quick_points' if use_points else 'quick_average')
         weight = b.number_input('Final exam weight (%)', 0.0, 100.0, value=None,
             placeholder='Example: 40', key='quick_weight', help='Find this percentage in your course outline.')
         target = c.number_input('Target course grade (%)', 0.0, 100.0, value=None,
             placeholder='Example: 70', key='quick_target')
-        st.caption('Enter your numbers, then press Enter or click outside the field.')
+        st.caption('Use this calculator when only the final remains. Press Enter or click outside a field to update.')
     if all(v is not None for v in (avg, weight, target)):
-        show_result(st, quick_result(avg, weight, target))
+        try:
+            result = points_result(avg, weight, target) if use_points else quick_result(avg, weight, target)
+            show_result(st, result)
+            if result['needed'] is not None and 0 <= result['needed'] <= 100:
+                st.caption(f"{result['points']:.2f} points earned + {result['target'] - result['points']:.2f} points from the final = {result['target']} overall.")
+        except ValueError as error:
+            st.error(str(error))
     else:
         st.markdown('<section class="answer empty"><div class="eyebrow">YOUR ANSWER</div>'
                     '<h3>Enter the three numbers above</h3><p>Your required final mark will appear here.</p></section>', unsafe_allow_html=True)
@@ -319,7 +342,7 @@ def main():
     </style>''', unsafe_allow_html=True)
     st.markdown('<div class="brand">UNIVERSITY GRADE PLANNER</div>', unsafe_allow_html=True)
     # Retain quick inputs when switching to assessment mode and back.
-    for key in ('quick_average', 'quick_weight', 'quick_target', 'course_choice'):
+    for key in ('quick_average', 'quick_points', 'quick_basis', 'quick_weight', 'quick_target', 'course_choice'):
         if key in st.session_state:
             st.session_state[key] = st.session_state[key]
     mode = st.radio('Calculation method', ['Quick calculator', 'Add assessments'], horizontal=True,
@@ -374,7 +397,20 @@ def self_test():
     assert outcome['needed'] == Decimal('68.75')
     assert outcome['final_only'] is False
     assert outcome['final_weight'] == 60
-    print('33 calculation, validation and backup checks passed.')
+    assert points_result(70, 25, 75)['needed'] == 20
+    assert quick_result(70, 25, 75)['needed'] == 90
+    assert points_result(70, 25, 75)['points'] == 70
+    assert points_result(0, 100, 75)['needed'] == 75
+    assert points_result(70, 0, 75)['needed'] is None
+    assert points_result(70, 25, 60)['needed'] < 0
+    assert points_result(20, 25, 75)['needed'] > 100
+    for args in [(80, 25, 75), (1, 100, 75), ('nan', 25, 75)]:
+        try:
+            points_result(*args)
+            raise AssertionError('Invalid course points accepted')
+        except ValueError:
+            pass
+    print('43 calculation, validation and backup checks passed.')
 
 
 if __name__ == '__main__':
