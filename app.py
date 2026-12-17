@@ -328,9 +328,49 @@ def main():
     h1,h2,h3,p,label,[data-testid="stWidgetLabel"] p {color:#eef2ff;}
     [data-testid="stCaptionContainer"] p {color:#aebbd2;}
     [data-testid="stVerticalBlockBorderWrapper"] {border-radius:18px!important;}
-    [data-baseweb="input"],[data-baseweb="select"]>div {background:#19243a!important;color:#eef2ff!important;border-radius:10px!important;}
-    input {color:#eef2ff!important;}
+    /* Pair foreground and background on the actual controls, not only wrappers.
+       Streamlit's light theme and mobile Safari style inner inputs separately. */
+    [data-baseweb="input"], [data-baseweb="base-input"],
+    [data-baseweb="select"]>div,
+    .stApp input:not([type="radio"]):not([type="checkbox"]), .stApp textarea {
+        background-color:#19243a!important;
+        color:#eef2ff!important;
+        -webkit-text-fill-color:#eef2ff!important;
+        caret-color:#c5fa85!important;
+        color-scheme:dark;
+        border-radius:10px!important;
+    }
+    .stApp input::placeholder, .stApp textarea::placeholder {
+        color:#aebbd2!important;-webkit-text-fill-color:#aebbd2!important;opacity:1!important;
+    }
+    .stApp input:disabled {
+        color:#aebbd2!important;-webkit-text-fill-color:#aebbd2!important;opacity:1!important;
+    }
+    .stApp input:-webkit-autofill, .stApp input:-webkit-autofill:focus {
+        -webkit-box-shadow:0 0 0 1000px #19243a inset!important;
+        -webkit-text-fill-color:#eef2ff!important;
+        caret-color:#c5fa85!important;
+    }
+    [data-testid="stNumberInput"] button {
+        background-color:#19243a!important;color:#eef2ff!important;
+    }
+    [data-baseweb="select"] span {color:#eef2ff!important;}
+    [data-baseweb="popover"] [role="listbox"],
+    [data-baseweb="popover"] [role="option"] {
+        background-color:#19243a!important;color:#eef2ff!important;
+    }
+    [data-baseweb="popover"] [role="option"][aria-selected="true"] {
+        background-color:#30445f!important;
+    }
+    .stApp input:focus-visible, .stApp button:focus-visible {
+        outline:2px solid #b6f36b!important;outline-offset:2px;
+    }
+    [data-testid="stExpander"] details,
+    [data-testid="stFileUploaderDropzone"] {
+        background-color:#131f32!important;color:#eef2ff!important;
+    }
     button[kind="primary"] {background:#b6f36b!important;color:#10210a!important;border:0!important;border-radius:12px!important;}
+    button[kind="primary"] p {color:#10210a!important;}
     button[kind="secondary"] {background:#19243a;color:#eef2ff;border-color:#40516d;border-radius:10px;}
     .brand {font-size:.8rem;letter-spacing:.15em;color:#b6f36b;font-weight:700;margin-bottom:1rem;}
     .answer {background:linear-gradient(125deg,#1c3540,#17253b);border:1px solid #3c6267;border-radius:22px;padding:28px 32px;margin:18px 0;}
