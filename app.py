@@ -111,122 +111,225 @@ def parse_backup(data):
     return result
 
 
-def main():
-    import streamlit as st
-    st.set_page_config(page_title='University Grade Planner', page_icon='🎓', layout='wide')
-    st.markdown('''<style>
-    .stApp {background: #101827; color: #edf2fc;}
-    [data-testid="stHeader"] {background: #101827;}
-    [data-testid="stSidebar"] {background: #172238;}
-    [data-testid="stMetric"] {background: #1b2941; padding: 20px; border-radius: 16px; border: 1px solid #2c3f5f;}
-    .block-container {max-width: 1280px; padding-top: 2rem;}
-    h1 {letter-spacing: -1px;}
-    </style>''', unsafe_allow_html=True)
+def quick_result(average, final_weight, target):
+    average = dec(average, 'Current average', 100)
+    weight = dec(final_weight, 'Final weight', 100)
+    rows = [] if weight == 100 else [dict(zip(FIELDS,
+        ['Coursework', 'Completed coursework', str(100-weight), str(average), '100', '']))]
+    return calculate(rows, target)
+
+
+def show_result(st, result):
+    needed = result['needed']
+    if needed is None:
+        heading = 'Your course grade'
+        number = f"{result['points']:.2f}%"
+        detail = 'Target reached.' if result['points'] >= result['target'] else 'Target not reached. No assessment weight remains.'
+    elif needed > 100:
+        heading = 'This target is out of reach'
+        number = f"{result['maximum']:.2f}%"
+        detail = 'Your highest possible course grade with 100% on all remaining work.'
+    elif needed <= 0:
+        heading = 'You have enough course points'
+        number = '0%'
+        detail = f"Needed on remaining work to reach {result['target']}% overall."
+    else:
+        heading = 'You need on your final' if result['final_only'] else 'You need across remaining work'
+        number = f"{needed.quantize(Decimal('.01'), rounding=ROUND_CEILING)}%"
+        detail = f"To finish with {result['target']}% overall."
+        if not result['final_only']:
+            detail += ' This is a weighted average, including ungraded assessments and the final.'
+    st.markdown(f'<section class="answer" aria-live="polite"><div class="eyebrow">{heading}</div>'
+                f'<div class="answer-number">{number}</div><p>{detail}</p></section>', unsafe_allow_html=True)
+    with st.expander('See the calculation'):
+        st.write(f"Course points earned: {result['points']:.2f} out of 100.")
+        st.write(f"Weight still ungraded: {result['remaining']:.2f}%.")
+        if needed is not None:
+            st.write('Required average = (target − earned course points) ÷ remaining weight × 100.')
+
+
+def quick_screen(st):
+    st.title('What do you need on your final?')
+    st.write('Three numbers. One clear answer.')
+    with st.container(border=True):
+        a, b, c = st.columns(3)
+        avg = a.number_input('Current average (%)', 0.0, 100.0, value=None,
+            placeholder='Example: 75', key='quick_average', help='Your weighted average before the final. All other coursework must be complete.')
+        weight = b.number_input('Final exam weight (%)', 0.0, 100.0, value=None,
+            placeholder='Example: 40', key='quick_weight', help='Find this percentage in your course outline.')
+        target = c.number_input('Target course grade (%)', 0.0, 100.0, value=None,
+            placeholder='Example: 70', key='quick_target')
+        st.caption('Enter your numbers, then press Enter or click outside the field.')
+    if all(v is not None for v in (avg, weight, target)):
+        show_result(st, quick_result(avg, weight, target))
+    else:
+        st.markdown('<section class="answer empty"><div class="eyebrow">YOUR ANSWER</div>'
+                    '<h3>Enter the three numbers above</h3><p>Your required final mark will appear here.</p></section>', unsafe_allow_html=True)
+    st.write('Don’t know your current average, or still have ungraded coursework?')
+    st.button('Add my assessments instead', on_click=lambda: st.session_state.update(mode='Add assessments'),
+              type='primary', use_container_width=True)
+
+
+def assessment_screen(st):
     if 'courses' not in st.session_state:
         cid = uuid.uuid4().hex
         st.session_state.courses = {cid: blank_course()}
         st.session_state.course_choice = cid
     courses = st.session_state.courses
-    with st.sidebar:
-        st.title('Your courses')
-        if st.button('+ Add course', use_container_width=True):
+    if 'next_course' in st.session_state:
+        st.session_state.course_choice = st.session_state.pop('next_course')
+    st.title('Build your course grade')
+    st.write('Add your marks. We’ll work out your average and final exam weight.')
+    with st.expander('Your courses'):
+        if st.button('+ Add another course'):
             cid = uuid.uuid4().hex
             courses[cid] = blank_course()
             st.session_state.course_choice = cid
-        cid = st.selectbox('Choose a course', list(courses),
-                           format_func=lambda k: courses[k]['name'] or 'Unnamed course', key='course_choice')
-        st.caption('Your entries stay in this browser session. Download a backup before refreshing or closing the page.')
+        cid = st.selectbox('Choose a course', list(courses), key='course_choice',
+            format_func=lambda k: courses[k]['name'] or 'Unnamed course')
+        courses[cid]['name'] = st.text_input('Course name (optional)', courses[cid]['name'], key='name_'+cid)
     course = courses[cid]
-    st.title('University Grade Planner')
-    st.caption('Every assessment. One clear target. Unassigned weight automatically becomes your final exam.')
-    left, middle, right = st.columns([3, 1, 1])
-    course['name'] = left.text_input('Course name', value=course['name'], key='name_'+cid)
-    course['target'] = middle.text_input('Target grade (%)', value=course['target'], key='target_'+cid)
-    course['final'] = right.text_input('Final exam mark (%)', value=course['final'], key='final_'+cid, placeholder='Leave blank until graded')
-    cards = st.empty()
-    message = st.empty()
-    st.subheader('Assessments')
-    st.caption('Edit cells directly. Add a row with + below the table. Select rows to delete them. Blank marks mean pending; 0 means a graded zero.')
-    if st.session_state.get('editor_course') != cid:
-        st.session_state.editor_course = cid
-        st.session_state.editor_base = copy.deepcopy(course['rows'])
-        st.session_state.editor_token = uuid.uuid4().hex
-    # Stable input avoids applying editor deltas twice on successive reruns.
-    base = st.session_state.editor_base
-    if not base:
-        base = [{field: '' for field in FIELDS}]
-    edited = st.data_editor(base, num_rows='dynamic', hide_index=True,
-        use_container_width=True, key='editor_'+st.session_state.editor_token,
-        column_order=FIELDS,
-        column_config={
-            'Category': st.column_config.SelectboxColumn('Category', options=CATEGORIES),
-            'Assessment': st.column_config.TextColumn('Assessment name'),
-            'Weight %': st.column_config.TextColumn('Course weight %', help='Whole-course weight. Five equal labs worth 20% total = 4% each.'),
-            'Mark': st.column_config.TextColumn('Earned mark'),
-            'Out of': st.column_config.TextColumn('Out of', help='Defaults to 100 when blank.'),
-            'Due date': st.column_config.TextColumn('Due date', help='YYYY-MM-DD, optional')})
-    course['rows'] = edited
-    valid = False
-    try:
-        result = calculate(edited, course['target'], course['final'])
-        valid = True
-        with cards.container():
-            a, b, c, d = st.columns(4)
-            a.metric('Current weighted average', f"{result['average']:.2f}%" if result['average'] is not None else '—')
-            b.metric('Course points earned', f"{result['points']:.2f} / 100")
-            c.metric('Automatic final weight', f"{result['final_weight']:.2f}%")
-            needed = result['needed']
-            label = 'Final complete' if needed is None else ('>100%' if needed > 100 else f"{max(Decimal(0), needed).quantize(Decimal('.01'), rounding=ROUND_CEILING)}%")
-            d.metric('Required remaining average', label)
-        if needed is None:
-            message.info(f"Final course grade: {result['points']:.2f}%. Target " + ('reached.' if result['points'] >= result['target'] else 'not reached.'))
-        elif needed > 100:
-            message.warning(f"Target is above your maximum possible course grade of {result['maximum']:.2f}%.")
-        elif needed <= 0:
-            message.success('You already earned enough points for this target. Separate exam passing requirements still apply.')
-        else:
-            scope = 'on your final exam' if result['final_only'] else 'as a weighted average across all remaining work, including the final'
-            message.info(f"To reach {result['target']}%, you need {label} {scope}.")
-        if result['final_weight']:
-            st.caption(f"Automatic final exam: {result['final_weight']:.2f}% of the course. Use the final mark field above when you receive its grade.")
-        if not result['rows']:
-            st.info('Start by adding your coursework. Until then, the automatic final accounts for 100% of the course.')
-    except ValueError as error:
-        message.error(str(error))
-    st.caption('Standard weighted grading only. Separate pass requirements, bonus marks, dropped assessments and grade curves need separate checks.')
-    with st.sidebar:
-        st.divider()
-        st.subheader('Keep your work')
+    # Keep grades in the course model when Streamlit cleans up hidden widgets.
+    target = st.number_input('Target course grade (%)', 0.0, 100.0,
+        value=float(course['target']), key='target_'+cid)
+    course['target'] = str(target)
+    st.subheader('Your assessments')
+    st.caption('Add each item separately, or enter one average for a whole category such as Labs.')
+    buttons = st.columns(4)
+    for col, category in zip(buttons, ['Midterm', 'Lab report', 'Assignment', 'Quiz']):
+        if col.button('+ '+('Labs' if category == 'Lab report' else category), key='add_'+category):
+            count = 1 + sum(r.get('Category') == category for r in course['rows'])
+            course['rows'].append(dict(zip(FIELDS, [category, f'{category} {count}', '', '', '100', ''])))
+    with st.expander('More assessment types'):
+        category = st.selectbox('Assessment type', CATEGORIES)
+        if st.button('+ Add selected type'):
+            count = 1 + sum(r.get('Category') == category for r in course['rows'])
+            course['rows'].append(dict(zip(FIELDS, [category, f'{category} {count}', '', '', '100', ''])))
+    if not course['rows']:
+        st.info('Start with a button above. For example, choose + Midterm.')
+    incomplete = False
+    for i, row in enumerate(course['rows']):
+        prefix = f'{cid}_{i}_'
+        with st.container(border=True):
+            namecol, removecol = st.columns([5, 1])
+            row['Assessment'] = namecol.text_input('Assessment name', row['Assessment'], key=prefix+'name')
+            if removecol.button('Remove', key=prefix+'remove'):
+                st.session_state.removed = (cid, i, copy.deepcopy(row))
+                course['rows'].pop(i)
+                # Indices change after removal. Clear row widget state to prevent shifted marks.
+                for key in list(st.session_state):
+                    if key.startswith(cid+'_'):
+                        del st.session_state[key]
+                st.rerun()
+            markcol, weightcol = st.columns(2)
+            mark = markcol.number_input('Your mark', min_value=0.0,
+                value=float(row['Mark']) if row['Mark'] else None,
+                placeholder='Leave blank if ungraded', key=prefix+'mark')
+            weight = weightcol.number_input('Worth (% of course)', 0.0, 100.0,
+                value=float(row['Weight %']) if row['Weight %'] else None,
+                placeholder='Example: 20', key=prefix+'weight')
+            with st.expander('Mark out of something other than 100? Optional details'):
+                possible = st.number_input('Out of', min_value=0.01, value=float(row['Out of'] or '100'), key=prefix+'possible')
+                row['Due date'] = st.text_input('Due date (YYYY-MM-DD, optional)', row.get('Due date', ''), key=prefix+'due')
+            row['Mark'] = '' if mark is None else str(mark)
+            row['Weight %'] = '' if weight is None else str(weight)
+            row['Out of'] = str(possible)
+            if weight is None:
+                incomplete = True
+                st.caption('Enter how much this assessment is worth to include it in your calculation.')
+    if st.session_state.get('removed', (None,))[0] == cid:
+        if st.button('Undo last removal'):
+            _, index, row = st.session_state.pop('removed')
+            course['rows'].insert(index, row)
+            for key in list(st.session_state):
+                if key.startswith(cid+'_'):
+                    del st.session_state[key]
+            st.rerun()
+    with st.expander('Already received your final exam mark?'):
+        final = st.number_input('Final exam mark (%)', 0.0, 100.0,
+            value=float(course['final']) if course['final'] else None,
+            placeholder='Leave blank until graded', key='final_'+cid)
+        course['final'] = '' if final is None else str(final)
+    result = None
+    if course['rows'] and not incomplete:
+        try:
+            result = calculate(course['rows'], course['target'], course['final'])
+            st.caption(f"Your final exam automatically fills the remaining {result['final_weight']:.2f}% of course weight.")
+            show_result(st, result)
+            if result['average'] is not None:
+                st.write(f"Your average on graded work: {result['average']:.2f}%")
+        except ValueError as error:
+            st.error(str(error))
+    elif incomplete:
+        st.info('Fill in the missing assessment weights to see your answer.')
+    with st.expander('Save, restore or export your courses'):
+        st.caption('Download a backup before closing or refreshing. Entries last only for this browser session.')
         backup = dict(version=1, courses=list(courses.values()))
-        backup_valid = True
+        valid = True
         try:
             parse_backup(backup)
         except ValueError:
-            backup_valid = False
-        st.download_button('Download course backup', json.dumps(backup, indent=2),
-            file_name='grade_planner_backup.json', mime='application/json', disabled=not backup_valid)
-        if not backup_valid:
-            st.caption('Finish or fix incomplete rows in your courses to enable a restorable backup.')
-        if valid:
+            valid = False
+        st.download_button('Download backup', json.dumps(backup, indent=2), 'grade_planner_backup.json',
+            'application/json', disabled=not valid)
+        if not valid:
+            st.caption('Complete missing weights and correct invalid marks in your courses before saving.')
+        if result:
             output = io.StringIO()
             writer = csv.writer(output)
             writer.writerow(FIELDS)
             for row in result['all_rows']:
                 writer.writerow([("'"+row[k]) if row[k].startswith(('=', '+', '-', '@')) else row[k] for k in FIELDS])
-            st.download_button('Export current course CSV', output.getvalue(), 'assessments.csv', 'text/csv')
-        uploaded = st.file_uploader('Restore website backup', type=['json'])
+            st.download_button('Export spreadsheet (CSV)', output.getvalue(), 'assessments.csv', 'text/csv')
+        uploaded = st.file_uploader('Choose a previous backup', type=['json'])
         if st.button('Restore backup', disabled=uploaded is None):
             try:
                 if uploaded.size > 2_000_000:
                     raise ValueError('Backup must be smaller than 2 MB.')
                 restored = parse_backup(json.loads(uploaded.getvalue()))
-                st.session_state.courses.update(restored)
+                courses.update(restored)
                 st.session_state.next_course = next(iter(restored))
-                st.session_state.pop('editor_course', None)
                 st.rerun()
             except (ValueError, TypeError, KeyError, UnicodeDecodeError) as error:
                 st.error(str(error))
-        st.caption('Grades are processed on the hosting server for this session. This app does not write them to shared files or a database.')
+
+
+def main():
+    import streamlit as st
+    st.set_page_config(page_title='University Grade Planner', page_icon='🎓', layout='centered')
+    st.markdown('''<style>
+    .stApp {background:#0d1424;color:#eef2ff;color-scheme:dark;}
+    [data-testid="stHeader"] {background:#0d1424;}
+    .block-container {max-width:980px;padding-top:2.5rem;padding-bottom:3rem;}
+    h1 {letter-spacing:-1.5px;font-size:clamp(1.9rem,4vw,2.8rem)!important;line-height:1.15!important;}
+    h1,h2,h3,p,label,[data-testid="stWidgetLabel"] p {color:#eef2ff;}
+    [data-testid="stCaptionContainer"] p {color:#aebbd2;}
+    [data-testid="stVerticalBlockBorderWrapper"] {border-radius:18px!important;}
+    [data-baseweb="input"],[data-baseweb="select"]>div {background:#19243a!important;color:#eef2ff!important;border-radius:10px!important;}
+    input {color:#eef2ff!important;}
+    button[kind="primary"] {background:#b6f36b!important;color:#10210a!important;border:0!important;border-radius:12px!important;}
+    button[kind="secondary"] {background:#19243a;color:#eef2ff;border-color:#40516d;border-radius:10px;}
+    .brand {font-size:.8rem;letter-spacing:.15em;color:#b6f36b;font-weight:700;margin-bottom:1rem;}
+    .answer {background:linear-gradient(125deg,#1c3540,#17253b);border:1px solid #3c6267;border-radius:22px;padding:28px 32px;margin:18px 0;}
+    .eyebrow {font-size:.95rem;font-weight:600;color:#c1d8df;}
+    .answer-number {font-size:clamp(3.2rem,9vw,5rem);font-weight:750;letter-spacing:-3px;color:#c5fa85;line-height:1.2;margin:8px 0;}
+    .answer p {color:#d7e4ed;margin-bottom:0;}
+    .empty {border-style:dashed;background:#131f32;}
+    @media(max-width:600px){.block-container{padding:1.5rem 1rem;}.answer{padding:22px;}}
+    </style>''', unsafe_allow_html=True)
+    st.markdown('<div class="brand">UNIVERSITY GRADE PLANNER</div>', unsafe_allow_html=True)
+    # Retain quick inputs when switching to assessment mode and back.
+    for key in ('quick_average', 'quick_weight', 'quick_target', 'course_choice'):
+        if key in st.session_state:
+            st.session_state[key] = st.session_state[key]
+    mode = st.radio('Calculation method', ['Quick calculator', 'Add assessments'], horizontal=True,
+        key='mode', label_visibility='collapsed')
+    if mode == 'Quick calculator':
+        quick_screen(st)
+    else:
+        assessment_screen(st)
+    st.divider()
+    st.caption('Weighted grades only. Check your course outline for separate exam or lab pass requirements, dropped marks and bonus rules.')
 
 
 def self_test():
@@ -250,7 +353,28 @@ def self_test():
             pass
     restored = parse_backup(dict(version=1, courses=[dict(name='Mechanics', target='50', final='', rows=[r(60,60)])]))
     assert calculate(next(iter(restored.values()))['rows'], 50)['needed'] == 35
-    print('17 calculation, validation and backup checks passed.')
+    assert quick_result(75, 40, 70)['needed'] == Decimal('62.5')
+    assert quick_result(60, 40, 50)['needed'] == 35
+    assert quick_result(75, 0, 70)['points'] == 75
+    assert quick_result(75, 0, 70)['needed'] is None
+    assert quick_result(0, 100, 70)['needed'] == 70
+    assert quick_result(90, 40, 50)['needed'] < 0
+    assert quick_result(60, 40, 90)['needed'] > 100
+    assert quick_result(0, 40, 0)['needed'] == 0
+    assert quick_result(0, 40, 50)['average'] == 0
+    for args in [('nan', 40, 70), (75, -1, 70), (75, 101, 70), (75, 40, 101)]:
+        try:
+            quick_result(*args)
+            raise AssertionError('Invalid quick input accepted')
+        except ValueError:
+            pass
+    pending = dict(name='Multiple midterms', target='70', final='', rows=[r(20, 15, 20), r(20)])
+    restored = next(iter(parse_backup(dict(version=1, courses=[pending])).values()))
+    outcome = calculate(restored['rows'], restored['target'])
+    assert outcome['needed'] == Decimal('68.75')
+    assert outcome['final_only'] is False
+    assert outcome['final_weight'] == 60
+    print('33 calculation, validation and backup checks passed.')
 
 
 if __name__ == '__main__':
